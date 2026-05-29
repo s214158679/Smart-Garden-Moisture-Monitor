@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Smart Garden</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}" />
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+</head>
+<body>
+  <div class="topbar">
+    <div class="topbar-inner">
+      <header>
+        <h1>Smart Garden</h1>
+        <p>Soil moisture monitor</p>
+      </header>
+
+      <nav class="tabs" role="tablist">
+        <button class="tab-btn active" data-tab="dashboard" role="tab">Dashboard</button>
+        <button class="tab-btn" data-tab="config" role="tab">Configuration</button>
+      </nav>
+    </div>
+  </div>
+
+  <div class="shell">
+    
+    <!-- Dashboard -->
+    <section id="panel-dashboard" class="panel active" role="tabpanel">
+      {% if total_count == 0 %}
+        <div class="empty">
+          No readings yet. POST JSON to <code>/moisture-readings</code> from the garden unit.
+        </div>
+      {% else %}
+        <div class="cards">
+          <div class="card">
+            <div class="label">Latest moisture</div>
+            <div class="value">{{ latest['moisture_percent'] }}%</div>
+            <div class="sub">{{ latest['ts']|fmt_time }}</div>
+          </div>
+          <div class="card">
+            <div class="label">Average</div>
+            <div class="value">{{ stats['avg_pct'] or 0 }}%</div>
+            <div class="sub">Across {{ stats['total'] }} reading(s)</div>
+          </div>
+          <div class="card">
+            <div class="label">Threshold</div>
+            <div class="value">{{ threshold }}%</div>
+            <div class="sub">Alert if below</div>
+          </div>
+          <div class="card">
+            <div class="label">Status</div>
+            <div class="value {% if latest['below_threshold'] %}status-warn{% else %}status-ok{% endif %}">
+              {% if latest['below_threshold'] %}Low{% else %}OK{% endif %}
+            </div>
+            <div class="sub">{{ stats['alert_count'] or 0 }} alert reading(s)</div>
+          </div>
+        </div>
+
+        {% if page_data.chartValues|length > 0 %}
+        <div class="chart-wrap">
+          <h2>Moisture trend (last {{ page_data.chartValues|length }} readings)</h2>
+          <canvas id="moistureChart" height="100"></canvas>
+        </div>
+        {% endif %}
+
+        <h2 class="section-title">Recent readings</h2>
+        <table>
+          <thead>
+            <tr>
+              <th>Time</th>
+              <th>Device</th>
+              <th>Raw</th>
+              <th>Moisture</th>
+              <th>Alert</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for r in readings %}
+            <tr>
+              <td>{{ r['ts']|fmt_time }}</td>
+              <td>{{ r['device_id'] }}</td>
+              <td>{{ r['moisture_raw'] }}</td>
+              <td>{{ r['moisture_percent'] }}%</td>
+              <td>
+                {% if r['below_threshold'] %}
+                  <span class="badge alert">Yes</span>
+                {% else %}
+                  <span class="badge">No</span>
+                {% endif %}
+              </td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+
+        {% if total_pages > 1 %}
+        <div class="pagination">
+          <span>Page {{ page }} of {{ total_pages }} ({{ total_count }} total)</span>
+          <div>
+            <a href="{{ url_for('dashboard', page=page - 1, tab='dashboard') }}"
+               class="{% if page <= 1 %}disabled{% endif %}">Previous</a>
+            <a href="{{ url_for('dashboard', page=page + 1, tab='dashboard') }}"
+               class="{% if page >= total_pages %}disabled{% endif %}">Next</a>
+          </div>
+        </div>
+        {% endif %}
+      {% endif %}
+    </section>
+
+    <!-- Configuration -->
+    <section id="panel-config" class="panel" role="tabpanel">
+      <form class="config-form" method="post" action="{{ url_for('config_post') }}">
+        <label>Moisture threshold (%)
+          <input type="number" name="moisture_threshold" min="0" max="100"
+                 value="{{ cfg['moisture_threshold'] }}" />
+        </label>
+
+        <label>SMTP host
+          <input type="text" name="smtp_host" value="{{ cfg['smtp_host'] or '' }}"
+                 placeholder="smtp.gmail.com" />
+        </label>
+
+        <label>SMTP port
+          <input type="number" name="smtp_port" value="{{ cfg['smtp_port'] or 587 }}" />
+        </label>
+
+        <label>SMTP username
+          <input type="text" name="smtp_user" value="{{ cfg['smtp_user'] or '' }}" />
+        </label>
+
+        <label>SMTP password
+          <input type="password" name="smtp_password" value="{{ cfg['smtp_password'] or '' }}"
+                 autocomplete="off" />
+        </label>
+
+        <label>From address
+          <input type="email" name="email_from" value="{{ cfg['email_from'] or '' }}" />
+        </label>
+
+        <label>Alert email (to)
+          <input type="email" name="email_to" value="{{ cfg['email_to'] or '' }}" />
+        </label>
+
+        <label>Alert cooldown (seconds)
+          <input type="number" name="alert_cooldown_sec" min="60"
+                 value="{{ cfg['alert_cooldown_sec'] or 300 }}" />
+        </label>
+
+        <button type="submit" class="btn">Save configuration</button>
+        <p class="config-note">Leave SMTP host empty to disable email alerts.</p>
+      </form>
+    </section>
+  </div>
+
+  <script type="application/json" id="page-data">{{ page_data|tojson }}</script>
+  <script>
+    (function () {
+      var pageDataScript = document.getElementById("page-data");
+      if (!pageDataScript) {
+        return;
+      }
+
+      var dashboardState = JSON.parse(pageDataScript.textContent);
+      var tabButtons = document.querySelectorAll(".tab-btn");
+      var tabPanels = document.querySelectorAll(".panel");
+
+      function activateTab(selectedTab) {
+        tabButtons.forEach(function (button) {
+          button.classList.toggle("active", button.dataset.tab === selectedTab);
+        });
+        tabPanels.forEach(function (panel) {
+          panel.classList.toggle("active", panel.id === "panel-" + selectedTab);
+        });
+      }
+
+      tabButtons.forEach(function (button) {
+        button.addEventListener("click", function () {
+          activateTab(button.dataset.tab);
+        });
+      });
+
+      var initialTab = dashboardState.tab === "config" ? "config" : "dashboard";
+      activateTab(initialTab);
+
+      if (dashboardState.chartValues.length === 0 || typeof Chart === "undefined") {
+        return;
+      }
+
+      var chartCanvas = document.getElementById("moistureChart");
+      if (!chartCanvas) {
+        return;
+      }
+
+      var moistureSeries = {
+        label: "Moisture %",
+        data: dashboardState.chartValues,
+        borderColor: "#1a1a1a",
+        backgroundColor: "rgba(26, 26, 26, 0.08)",
+        borderWidth: 2,
+        pointRadius: 3,
+        pointBackgroundColor: "#1a1a1a",
+        fill: true,
+        tension: 0.25
+      };
+
+      var thresholdSeries = {
+        label: "Threshold",
+        data: Array(dashboardState.chartValues.length).fill(dashboardState.threshold),
+        borderColor: "#999",
+        borderDash: [6, 4],
+        borderWidth: 1,
+        pointRadius: 0,
+        fill: false
+      };
+
+      new Chart(chartCanvas, {
+        type: "line",
+        data: {
+          labels: dashboardState.chartLabels,
+          datasets: [moistureSeries, thresholdSeries]
+        },
+        options: {
+          responsive: true,
+          plugins: { legend: { labels: { color: "#666" } } },
+          scales: {
+            x: {
+              grid: { color: "#e0e0e0" },
+              ticks: { color: "#666", maxTicksLimit: 8 }
+            },
+            y: {
+              min: 0,
+              max: 100,
+              grid: { color: "#e0e0e0" },
+              ticks: { color: "#666" }
+            }
+          }
+        }
+      });
+    })();
+  </script>
+</body>
+</html>
